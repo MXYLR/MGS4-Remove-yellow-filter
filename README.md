@@ -4,9 +4,51 @@ Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 
 
 - 源码：[src/main.cpp](src/main.cpp)
 - 全部参数与偏移：[PARAMETERS.md](PARAMETERS.md)
-- 预编译插件：[build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi)
 - 离线调色模拟工具：[tools/tune_grade.py](tools/tune_grade.py)
 - 调色前后对比预览：[docs/tune_final_compare.png](docs/tune_final_compare.png)
+
+## 下载
+
+- **Release 页面（推荐）**：<https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/latest>
+- **直接下载 v3.0.0 插件**：<https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
+- 仓库内预编译文件：[build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi)（与 Release 附件相同，MD5 `1732fb1a3cfe3b727b25cc1b7d19b088`）
+
+## 安装
+
+**不需要安装任何其它工具，也不会修改任何游戏原始文件**——插件只是一个 `.asi`，由游戏自带的 Ultimate ASI Loader（`MGS4\winmm.dll`）在启动时加载，改动只作用于运行时内存。
+
+1. **完全退出游戏**：如果游戏正在运行，先从游戏内正常退出，并在 Steam 中确认 `mgs4.exe` 已结束（任务管理器里看不到 `mgs4.exe`）。插件只会在进程启动时加载，不重启不会生效。
+2. **找到游戏目录**：Steam 库 → 右键 *METAL GEAR SOLID 4* → 管理 → 浏览本地文件，进入 `MGS4\` 子目录（里面能看到 `mgs4.exe` 和 `winmm.dll`）。
+3. **放入插件**：把下载的 `MGS4NoYellowFilter.asi` 复制到 `MGS4\scripts\` 文件夹。如果 `scripts` 文件夹不存在，手动新建一个即可。最终目录结构应类似：
+
+   ```
+   METAL GEAR SOLID 4\
+   └─ MGS4\
+      ├─ mgs4.exe
+      ├─ winmm.dll                 （Ultimate ASI Loader，游戏自带）
+      └─ scripts\
+         └─ MGS4NoYellowFilter.asi
+   ```
+
+4. **从 Steam 正常启动游戏**。无需设置启动项、无需额外下载。Steam 覆盖层（FPS 显示、截图等）开或关都可以正常工作。
+5. **（可选）确认已加载**：启动后在 `MGS4\scripts\` 下会出现 `MGS4NoYellowFilter.log`，正常内容应包含：
+
+   ```
+   hook installed at mgs4.exe+0x7a2e90
+   Present call site hook installed at mgs4.exe+0x562fd2
+   letterbox margins cleared: backbuffer 1920x1200
+   noise_filter bypassed: active shader forced to col_filter
+   ```
+
+   （第三行的分辨率随你的显示设置变化；如果出现 `bytes mismatch` 或 `hook not installed`，说明游戏版本/文件与插件不匹配，需要更新偏移。）
+
+6. **卸载**：删除 `MGS4\scripts\MGS4NoYellowFilter.asi`（以及可选的 `MGS4NoYellowFilter.log`），重新启动游戏即完全恢复原样。
+
+常见问题：
+
+- 放进去了没效果 → 九成是没有完全重启游戏，或放错目录（必须是 `MGS4\scripts\`，不是游戏根目录）。
+- 上下黑边里有文字/数字 → 那是外部 FPS/GPU 叠加层的绘制内容，不是花屏，插件只清理游戏残留在黑边的旧画面。
+- 画面偏色程度不合口味 → 见下方“改参数”，四个浮点数即可自行微调。
 
 ## 功能
 
@@ -29,29 +71,19 @@ Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 
 | `cb[8..11]` | 下限钳制 (clamp min) | `0, 0, 0` |
 | `cb[12..15]` | 上限钳制 (clamp max) | `1, 1, 1` |
 
-改参数只需修改 [src/main.cpp](src/main.cpp) 中 `NeutralizeGrade` 的前四个浮点数，重新编译并重启游戏即可。历史参数与候选方案见 [PARAMETERS.md](PARAMETERS.md)。
+完整偏移表、着色器数学、历史参数与候选方案见 [PARAMETERS.md](PARAMETERS.md)。
 
-## 安装
+## 改参数 / 自行构建
 
-1. 将 `build/MGS4NoYellowFilter.asi` 复制到游戏目录下的 `MGS4\scripts\`（游戏的 `MGS4\winmm.dll` 是 Ultimate ASI Loader，会加载 `scripts\*.asi`）。
-2. 完全退出并从 Steam 重新启动游戏。插件加载后会在同目录写入 `MGS4NoYellowFilter.log`，正常应包含：
+改参数只需修改 [src/main.cpp](src/main.cpp) 中 `NeutralizeGrade` 的前四个浮点数，重新编译并重启游戏即可。
 
-   ```
-   hook installed at mgs4.exe+0x7a2e90
-   Present call site hook installed at mgs4.exe+0x562fd2
-   letterbox margins cleared: backbuffer 1920x1200
-   noise_filter bypassed: active shader forced to col_filter
-   ```
-
-## 构建
-
-需要 Visual Studio 2022 Build Tools（MSVC x64）。在普通 cmd 中运行：
+构建需要 Visual Studio 2022 Build Tools（MSVC x64）。在普通 cmd 中运行：
 
 ```bat
 build.bat
 ```
 
-输出 `build\MGS4NoYellowFilter.asi`（x64 DLL，静态链接 CRT，依赖 `kernel32.lib d3d11.lib dxgi.lib user32.lib`）。`build.bat` 不会自动复制到游戏目录。
+输出 `build\MGS4NoYellowFilter.asi`（x64 DLL，静态链接 CRT，依赖 `kernel32.lib d3d11.lib dxgi.lib user32.lib`）。`build.bat` 不会自动复制到游戏目录，需手动复制到 `MGS4\scripts\`。
 
 ## 状态说明
 
