@@ -1,0 +1,106 @@
+# MGS4NoYellowFilter
+
+[中文说明](README.md) | **English**
+
+An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collection* (PC, Steam appid 2492670) that removes the yellow colour grade applied by the game's post-process filter and clears the stale garbage bars left in the letterbox margins on 16:10 (and other non-16:9) displays.
+
+- Source: [src/main.cpp](src/main.cpp)
+- Full parameter and offset reference: [PARAMETERS.md](PARAMETERS.md) (Chinese)
+- Offline grade simulation tool: [tools/tune_grade.py](tools/tune_grade.py)
+- Before/after comparison preview: [docs/tune_final_compare.png](docs/tune_final_compare.png)
+
+## Download
+
+- **Release page (recommended)**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/latest>
+- **Direct download of the v3.0.0 plugin**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
+- Prebuilt file in the repository: [build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi) (identical to the Release asset, MD5 `1732fb1a3cfe3b727b25cc1b7d19b088`)
+
+## Installation
+
+**No extra tools are required, and no original game files are modified** — the plugin is a single `.asi` loaded at startup by the Ultimate ASI Loader that ships with the game (`MGS4\winmm.dll`). All changes happen in memory at runtime.
+
+1. **Fully exit the game.** If it is running, quit normally and make sure `mgs4.exe` is no longer present in Task Manager. The plugin is only loaded when the process starts, so a restart is required.
+2. **Locate the game folder.** In Steam: Library → right-click *METAL GEAR SOLID 4* → Manage → Browse local files, then open the `MGS4\` subfolder (it contains `mgs4.exe` and `winmm.dll`).
+3. **Install the plugin.** Copy `MGS4NoYellowFilter.asi` into `MGS4\scripts\`. If the `scripts` folder does not exist, create it. The final layout should look like this:
+
+   ```
+   METAL GEAR SOLID 4\
+   └─ MGS4\
+      ├─ mgs4.exe
+      ├─ winmm.dll                 (Ultimate ASI Loader, shipped with the game)
+      └─ scripts\
+         └─ MGS4NoYellowFilter.asi
+   ```
+
+4. **Launch the game from Steam as usual.** No launch options or additional downloads are needed. The Steam overlay (FPS counter, screenshots, etc.) works whether it is enabled or not.
+5. **(Optional) Confirm the plugin loaded.** After launch, `MGS4\scripts\MGS4NoYellowFilter.log` is created. A healthy log contains:
+
+   ```
+   hook installed at mgs4.exe+0x7a2e90
+   Present call site hook installed at mgs4.exe+0x562fd2
+   letterbox margins cleared: backbuffer 1920x1200
+   noise_filter bypassed: active shader forced to col_filter
+   ```
+
+   (The resolution in the third line depends on your display settings. If the log shows `bytes mismatch` or `hook not installed`, the game build does not match the plugin's offsets and the plugin needs an update.)
+
+6. **Uninstall.** Delete `MGS4\scripts\MGS4NoYellowFilter.asi` (and optionally `MGS4NoYellowFilter.log`) and restart the game; everything returns to stock.
+
+Troubleshooting:
+
+- Installed but no effect → almost always the game was not fully restarted, or the file was placed in the wrong folder (it must be `MGS4\scripts\`, not the game root).
+- Text or numbers inside the top/bottom bars → those are drawn by an external FPS/GPU overlay, not garbage; the plugin only clears stale game frames left in the margins.
+- Colour balance not to your taste → see "Changing the grade" below; four floats are all it takes.
+
+## What it does
+
+1. **Grade replacement (`col_filter`)**
+   MGS4's full-screen filter has two pixel-shader variants: `dmapack_col_filter` and `noise_filter` (the latter adds a 2D LUT that is not controlled by CB0; the title/attract path selects it, leaving a lime-green cast even with neutral CB0 values). After the filter object's per-frame update (`mgs4.exe+0x7a2e90`) returns, the plugin:
+
+   - overwrites the grading constants in constant buffer CB0 (`obj+0x310`) with a cooled neutral grade that lowers red gain and boosts blue gain (see below);
+   - forces the active-shader pointer (`obj+0x3e8`) to `col_filter` (`obj+0x2e8`), bypassing the `noise_filter` LUT;
+   - leaves CB0 fade colour/weight (`cb[20..23]`) and vignette (`cb[24..25]`) at the game's original values, so story fades, vignette, HUD and the rest keep working normally.
+
+2. **Letterbox margin cleanup (`ClearView`)**
+   The engine composites the 16:9 picture into a centred band of a back buffer sized to the display aspect ratio (for example y=60..1139 on 1920x1200) but never clears the rows outside that band, which show stale content as garbage bars above and below the picture. The plugin detours the engine's own Present call site (`mgs4.exe+0x562fd2`) inline and clears the areas outside the band to black with `ID3D11DeviceContext1::ClearView` right before Present. **The DXGI swap-chain vtable is deliberately left untouched** — hooking it recursed with the Steam overlay's Present hook and overflowed the stack at launch.
+
+## Current grade (Grade C)
+
+| CB0 slot | Meaning | Value |
+|---|---|---|
+| `cb[0..3]` | R/G/B gain, desaturation | `0.81, 0.895, 1.52, 0.10` |
+| `cb[4..7]` | contrast, brightness | `1.0, 0.0` |
+| `cb[8..11]` | clamp min | `0, 0, 0` |
+| `cb[12..15]` | clamp max | `1, 1, 1` |
+
+The complete offset table, shader math, grade history and candidates are in [PARAMETERS.md](PARAMETERS.md) (Chinese).
+
+## Changing the grade / building from source
+
+To change the grade, edit the first four floats in `NeutralizeGrade` in [src/main.cpp](src/main.cpp), rebuild, and restart the game.
+
+Building requires Visual Studio 2022 Build Tools (MSVC x64). Run from a regular cmd prompt:
+
+```bat
+build.bat
+```
+
+This produces `build\MGS4NoYellowFilter.asi` (x64 DLL, statically linked CRT, links `kernel32.lib d3d11.lib dxgi.lib user32.lib`). `build.bat` does not copy the file into the game folder; copy it to `MGS4\scripts\` manually.
+
+## Status notes
+
+- The current parameters are Grade C, chosen offline from an exact model of the shader math and preview comparisons on existing captures, after the previous Grade B drew feedback that "the picture is still very yellow". **Grade C has not yet been verified in-game** (game launches for testing were avoided on purpose).
+- Simulated blue/red ratio: title 0.53 → 1.04, gameplay 0.37–0.39 → 0.80–0.83, menu 0.56 → 1.12. In bright areas the blue channel clips for roughly 6–8% of pixels on the title/menu (slightly cool highlights).
+- The pre-filter Act 1 desert scene is itself warm, and the HUD is natively yellow-orange and drawn after the filter; neither is affected by this plugin.
+
+## Credits and references
+
+- https://github.com/cipherxof/MGS4-Debug — filter-disable hook point reference
+- https://github.com/Gabarsolon/MGS4-Clarity-Fix — config/shader reference
+- https://github.com/BevelTipDrip/MGS4-SSAA-AspectRatio-Enabler — AR-014/AR-015 garbage-bar analysis and the `ClearView` cleanup idea (thanks to BevelTipDrip)
+- https://github.com/drbermejor/mgs4Ultra120 — ultrawide reference
+- https://helixmod.blogspot.com/2026/09/metal-gear-solid-4-guns-of-patriots.html — geo-11 driver
+- https://wiki.rpcs3.net/index.php?title=MGS4_DisableFilters_Notes — MGS4 filter notes
+- https://game.watch.impress.co.jp/docs/20081203/3dmg4.htm — CEDEC 2008 MGS4 3D lecture (part 1)
+- https://game.watch.impress.co.jp/docs/20081204/3dmg4.htm — CEDEC 2008 MGS4 3D lecture (part 2)
+- Nexus Mods "MGS4 Clean Modern" (#2), "The Sun Will Rise" (#15)

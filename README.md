@@ -1,5 +1,7 @@
 # MGS4NoYellowFilter
 
+**中文** | [English](README.en.md)
+
 Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 2492670) 的 ASI 插件，用于移除游戏后处理滤镜施加的黄色调色，并清除 16:10 等非 16:9 显示器上下（或左右）黑边区域的残留花屏。
 
 - 源码：[src/main.cpp](src/main.cpp)
