@@ -1,0 +1,7 @@
+build/main.obj
+*.log
+*.pdb
+*.ilk
+*.exp
+*.lib
+__pycache__/
