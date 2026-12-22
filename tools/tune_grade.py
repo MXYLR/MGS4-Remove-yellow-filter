@@ -8,7 +8,8 @@ Shader math (mg_setup__dmapack_col_filter__v1__PS.asm):
   r    = saturate(|v3.xy|*vigX + vigY); v = 1 - r^1.4; out = t*v*(1-fadeW) + fadeColor*fadeW
   (fade + vignette untouched by plugin, so simulate with v=1, fadeW=0)
 
-CURRENT is the deployed grade (Grade C). BASE_B is the previously deployed grade B,
+CURRENT is the deployed grade (Grade C + v3.2 saturation boost, desat = 0.10 - 0.25).
+BASE_B is the previously deployed grade B,
 used to reconstruct pre-filter scenes from captures taken while B was active.
 """
 import sys
@@ -16,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 W = np.array([0.59, 0.30, 0.11], dtype=np.float32)
-CURRENT = dict(gain=(0.81, 0.895, 1.52), desat=0.10, contrast=1.0, bright=0.0,
+CURRENT = dict(gain=(0.81, 0.895, 1.52), desat=0.10 - 0.25, contrast=1.0, bright=0.0,
                cmin=(0.0, 0.0, 0.0), cmax=(1.0, 1.0, 1.0))
 BASE_B = dict(gain=(0.88, 0.94, 1.15), desat=0.25, contrast=1.0, bright=0.0,
               cmin=(0.0, 0.0, 0.0), cmax=(1.0, 1.0, 1.0))

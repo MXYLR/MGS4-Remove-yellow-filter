@@ -5,7 +5,7 @@
 // 1) Filter update hook (RVA 0x7a2e90, mgs4.exe Master Collection).
 //    After the original update builds the CB0 staging block at [obj+0x310], this
 //    hook overwrites the grading constants with a cooled neutral grade (grade C):
-//      CB0[0] = (0.81, 0.895, 1.52, 0.10)  R/G/B gain, desaturation
+//      CB0[0] = (0.81, 0.895, 1.52, -0.15)  R/G/B gain, desaturation (negative = +25% saturation)
 //      CB0[1] = (1, 0, 0, 0)             contrast, brightness
 //      CB0[2] = (0, 0, 0, 0)             clamp min (colour 1)
 //      CB0[3] = (1, 1, 1, 0)             clamp max (colour 2)
@@ -30,8 +30,9 @@
 //    shader). See the FMV section below: the per-frame plane upload thunk at
 //    mgs4.exe+0x2d4a70 is detoured and story-cutscene YUV planes are
 //    white-balanced in memory before upload. Non-story movies (ads, *_mv
-//    clips, credits, live-action extras) and already cool/neutral frames are
-//    left untouched.
+//    clips, credits, live-action extras) are left untouched. Warm frames are
+//    white-balanced first; every story frame (warm or not) also receives the
+//    shared saturation boost (v3.2, kSatBoost).
 
 #include <windows.h>
 #include <stdint.h>
@@ -48,6 +49,13 @@
 namespace
 {
     const uint32_t kUpdateRva = 0x7a2e90;
+
+    // Extra saturation boost on top of the neutral grade, shared by the
+    // realtime col_filter (subtracted from cb[3]) and the FMV grade
+    // (subtracted from kFmvDesat). desat = 0.10 - 0.25 = -0.15 scales chroma
+    // by 1.15 around luma, so colours are 15% more saturated than the source
+    // and greys stay grey (luma weights sum to 1). Set to 0 to disable.
+    const float kSatBoost = 0.25f;
 
     // Decrypted first 18 bytes of the update function:
     //   mov rax, rsp            (48 8b c4)
@@ -107,7 +115,7 @@ namespace
     void NeutralizeGrade(void* self)
     {
         float* cb = reinterpret_cast<float*>(static_cast<uint8_t*>(self) + 0x310);
-        cb[0] = 0.81f; cb[1] = 0.895f; cb[2] = 1.52f; cb[3] = 0.10f; // RGB gain, desaturation
+        cb[0] = 0.81f; cb[1] = 0.895f; cb[2] = 1.52f; cb[3] = 0.10f - kSatBoost; // RGB gain, desaturation (negative = saturation boost)
         cb[4] = 1.0f;  cb[5] = 0.0f;  cb[6] = 0.0f;  cb[7] = 0.0f;  // contrast, brightness
         cb[8] = 0.0f;  cb[9] = 0.0f;  cb[10] = 0.0f; cb[11] = 0.0f; // clamp min (colour 1)
         cb[12] = 1.0f; cb[13] = 1.0f; cb[14] = 1.0f; cb[15] = 0.0f; // clamp max (colour 2)
@@ -408,7 +416,7 @@ namespace
     const double kFmvWarmLo = 0.0;          // 128-meanCb where cooling starts
     const double kFmvWarmHi = 4.0;          // full cooling at/above this
     const double kFmvMaxLogSpread = 0.63;   // ln(1.52/0.81): grade C gain ratio
-    const double kFmvDesat = 0.10;          // same desaturation as grade C
+    const double kFmvDesat = 0.10 - static_cast<double>(kSatBoost); // grade C desat minus shared saturation boost
     const double kFmvMinMean = 4.0;         // guard against near-black frames
 
     uint8_t* g_gameBase = nullptr;
@@ -620,46 +628,50 @@ namespace
     // Per-frame grade parameters from the frame's mean Y/Cr/Cb (0..255).
     // Grey-world diagonal RGB gains (mean -> neutral, luminance preserved),
     // identical in form to grade C, gated to warm casts only and capped at
-    // grade C's gain ratio. Returns false when the frame needs no cooling.
+    // grade C's gain ratio. The saturation term (kFmvDesat) is applied to every
+    // story frame; frames without a warm cast get the saturation boost only.
     bool ComputeGradeParams(double meanY, double meanCr, double meanCb, float T[3][3], float o[3])
     {
         const double warm = 128.0 - meanCb;
         double gate = (warm - kFmvWarmLo) / (kFmvWarmHi - kFmvWarmLo);
-        if (gate <= 0.0)
-            return false;
         if (gate > 1.0)
             gate = 1.0;
 
-        const double y = meanY;
-        const double cr = meanCr - 128.0;
-        const double cb = meanCb - 128.0;
-        const double R = y + 1.402 * cr;
-        const double G = y - 0.714136 * cr - 0.344136 * cb;
-        const double B = y + 1.772 * cb;
-        double g[3] = { y / (R > kFmvMinMean ? R : kFmvMinMean),
-                        y / (G > kFmvMinMean ? G : kFmvMinMean),
-                        y / (B > kFmvMinMean ? B : kFmvMinMean) };
-        for (int i = 0; i < 3; ++i)
+        double g2[3] = { 1.0, 1.0, 1.0 };
+        if (gate > 0.0)
         {
-            if (g[i] < 0.2) g[i] = 0.2;
-            if (g[i] > 5.0) g[i] = 5.0;
+            const double y = meanY;
+            const double cr = meanCr - 128.0;
+            const double cb = meanCb - 128.0;
+            const double R = y + 1.402 * cr;
+            const double G = y - 0.714136 * cr - 0.344136 * cb;
+            const double B = y + 1.772 * cb;
+            double g[3] = { y / (R > kFmvMinMean ? R : kFmvMinMean),
+                            y / (G > kFmvMinMean ? G : kFmvMinMean),
+                            y / (B > kFmvMinMean ? B : kFmvMinMean) };
+            for (int i = 0; i < 3; ++i)
+            {
+                if (g[i] < 0.2) g[i] = 0.2;
+                if (g[i] > 5.0) g[i] = 5.0;
+            }
+            double l[3] = { log(g[0]), log(g[1]), log(g[2]) };
+            const double lm = 0.299 * l[0] + 0.587 * l[1] + 0.114 * l[2];
+            double lmin = l[0], lmax = l[0];
+            for (int i = 1; i < 3; ++i)
+            {
+                if (l[i] < lmin) lmin = l[i];
+                if (l[i] > lmax) lmax = l[i];
+            }
+            const double spread = lmax - lmin;
+            const double scale = spread > kFmvMaxLogSpread ? kFmvMaxLogSpread / spread : 1.0;
+            const double t = kFmvStrength * gate * scale;
+            for (int i = 0; i < 3; ++i)
+                g2[i] = exp(lm + t * (l[i] - lm));
         }
-        double l[3] = { log(g[0]), log(g[1]), log(g[2]) };
-        const double lm = 0.299 * l[0] + 0.587 * l[1] + 0.114 * l[2];
-        double lmin = l[0], lmax = l[0];
-        for (int i = 1; i < 3; ++i)
-        {
-            if (l[i] < lmin) lmin = l[i];
-            if (l[i] > lmax) lmax = l[i];
-        }
-        const double spread = lmax - lmin;
-        const double scale = spread > kFmvMaxLogSpread ? kFmvMaxLogSpread / spread : 1.0;
-        const double t = kFmvStrength * gate * scale;
-        double g2[3];
-        for (int i = 0; i < 3; ++i)
-            g2[i] = exp(lm + t * (l[i] - lm));
 
-        // RGB grade A = diag(g2) * ((1-desat) I + desat * 1 * w^T)
+        // RGB grade A = ((1-desat) I + desat * 1 * w^T) * diag(g2): white
+        // balance first (mean -> neutral), then saturation around luma, so the
+        // post-grade mean stays neutral even with negative desat (boost).
         static const double w[3] = { 0.59, 0.30, 0.11 };
         double A[3][3];
         for (int r = 0; r < 3; ++r)
@@ -667,7 +679,7 @@ namespace
             for (int c = 0; c < 3; ++c)
             {
                 const double m1 = (r == c ? (1.0 - kFmvDesat) : 0.0) + kFmvDesat * w[c];
-                A[r][c] = g2[r] * m1;
+                A[r][c] = m1 * g2[c];
             }
         }
         // Full-range BT.601: rgb = M * ycc + c0 (0..255 units)
