@@ -137,9 +137,9 @@ v2 通过临时隐藏 swapchain 拿到 DXGI vtable 并直接打补丁 slot 8（P
 | `d4030_pdm.bk2` | 174 MB | 5226 | 3840x2160 / 1920x1080 | 是 |
 | `d5120_24d.bk2` | 287 MB | 11485 | 3840x1088 / 1920x544（画面 3840x1080） | 是 |
 | `d5130_pdm.bk2` | 2.63 GB | 45130 | 3840x2160 / 1920x1080 | 是 |
-| `MGS4\common\BK2\BK2\L1_CM_Mantis … L5_CM_Ocelot.bk2`、`d2010_mv`、`d3010_mv`、`d4010_mv`、`d6017_mv`、`d6070_mv`、`d6080_mv`、`d1060_mv`、`logan_Video1.bk2` | — | — | — | 否（`IsStoryMovie` 规则不匹配） |
+| `MGS4\common\BK2\BK2\`：`L1_CM_Mantis` … `L5_CM_Ocelot`（广告）、`d2010_mv`、`d3010_mv`、`d4010_mv`、`logan_Video1`；`MGS4\ww\BK2\BK2\`：`d1060_mv`、`d6017_mv`、`d6070_mv`、`d6080_mv` | — | — | — | 否（`IsStoryMovie` 规则不匹配） |
 
-`IsStoryMovie(小写文件名)`：长度 6..79、以 `d` + 数字开头、以 `.bk2` 结尾、且不以 `_mv.bk2` 结尾。离线抽样非剧情视频确认无需处理：`L2_CM_Octpus` 为品红色调广告，`d2010_mv` 为中性偏绿，`logan_Video1` 为青色，均无黄色偏色。
+`IsStoryMovie(小写文件名)`：长度 6..79、以 `d` + 数字开头、以 `.bk2` 结尾、且不以 `_mv.bk2` 结尾。离线抽样非剧情视频确认无需处理：`L2_CM_Octpus` 为品红色调广告（R/B 1.05–1.56，G/R 0.36–0.78），`d2010_mv` 中性偏绿（R/B 0.74–1.27，G/R 1.07–1.99），`logan_Video1` 色彩多变（青色/混合），`d3010_mv`/`d4010_mv`/`d1060_mv`/`d6017_mv`/`d6070_mv` 为中性偏绿（R/B 0.95–1.04，G/R 1.10–1.18），均无黄色偏色。
 
 ### 4.2 Hook 点与偏移
 
