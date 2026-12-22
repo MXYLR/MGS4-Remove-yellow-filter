@@ -5,7 +5,7 @@
 // 1) Filter update hook (RVA 0x7a2e90, mgs4.exe Master Collection).
 //    After the original update builds the CB0 staging block at [obj+0x310], this
 //    hook overwrites the grading constants with a cooled neutral grade (grade C):
-//      CB0[0] = (0.81, 0.895, 1.52, -0.15)  R/G/B gain, desaturation (negative = +25% saturation)
+//      CB0[0] = (0.81, 0.895, 1.52, 0.00)  R/G/B gain, desaturation (0 = source saturation)
 //      CB0[1] = (1, 0, 0, 0)             contrast, brightness
 //      CB0[2] = (0, 0, 0, 0)             clamp min (colour 1)
 //      CB0[3] = (1, 1, 1, 0)             clamp max (colour 2)
@@ -31,8 +31,10 @@
 //    mgs4.exe+0x2d4a70 is detoured and story-cutscene YUV planes are
 //    white-balanced in memory before upload. Non-story movies (ads, *_mv
 //    clips, credits, live-action extras) are left untouched. Warm frames are
-//    white-balanced first; every story frame (warm or not) also receives the
-//    shared saturation boost (v3.2, kSatBoost).
+//    white-balanced first; the shared saturation setting (v3.2, kSatBoost)
+//    then cancels the original 10% desaturation, so every story frame keeps
+//    the pre-filter source picture's own saturation (cool frames pass through
+//    unchanged).
 
 #include <windows.h>
 #include <stdint.h>
@@ -50,12 +52,13 @@ namespace
 {
     const uint32_t kUpdateRva = 0x7a2e90;
 
-    // Extra saturation boost on top of the neutral grade, shared by the
-    // realtime col_filter (subtracted from cb[3]) and the FMV grade
-    // (subtracted from kFmvDesat). desat = 0.10 - 0.25 = -0.15 scales chroma
-    // by 1.15 around luma, so colours are 15% more saturated than the source
-    // and greys stay grey (luma weights sum to 1). Set to 0 to disable.
-    const float kSatBoost = 0.25f;
+    // Saturation boost on top of the neutral grade, shared by the realtime
+    // col_filter (subtracted from cb[3]) and the FMV grade (subtracted from
+    // kFmvDesat). desat = 0.10 - kSatBoost: 0.10 cancels grade C's original
+    // 10% desaturation so the output keeps the source's own saturation
+    // (natural look); larger values scale chroma by 1 + (kSatBoost - 0.10)
+    // around luma (0.25 = +15%), greys stay grey (luma weights sum to 1).
+    const float kSatBoost = 0.10f;
 
     // Decrypted first 18 bytes of the update function:
     //   mov rax, rsp            (48 8b c4)

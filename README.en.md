@@ -2,7 +2,7 @@
 
 [中文说明](README.md) | **English**
 
-An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collection* (PC, Steam appid 2492670) that removes the yellow colour grade applied by the game's post-process filter, clears the stale garbage bars left in the letterbox margins on 16:10 (and other non-16:9) displays, neutralises the warm/sepia colour cast baked into the pixels of the pre-rendered story cutscene FMVs (4K BK2, since v3.1), and boosts saturation on top of both the realtime filter and the cutscene grade to make colours more vivid (since v3.2).
+An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collection* (PC, Steam appid 2492670) that removes the yellow colour grade applied by the game's post-process filter, clears the stale garbage bars left in the letterbox margins on 16:10 (and other non-16:9) displays, neutralises the warm/sepia colour cast baked into the pixels of the pre-rendered story cutscene FMVs (4K BK2, since v3.1), and restores saturation on both the realtime filter and the cutscene grade to the source picture's own level for a natural look (since v3.2; tightened to source saturation in v3.2.1).
 
 - Source: [src/main.cpp](src/main.cpp)
 - Full parameter and offset reference: [PARAMETERS.md](PARAMETERS.md) (Chinese)
@@ -12,10 +12,11 @@ An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collectio
 ## Download
 
 - **Release page (recommended)**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/latest>
-- **Direct download of the v3.2.0 plugin**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.2.0/MGS4NoYellowFilter.asi>
-- Older v3.1.0 (no saturation boost): <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.1.0/MGS4NoYellowFilter.asi>
+- **Direct download of the v3.2.1 plugin**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.2.1/MGS4NoYellowFilter.asi>
+- Older v3.2.0 (saturation ×1.15, overly vivid): <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.2.0/MGS4NoYellowFilter.asi>
+- Older v3.1.0 (no saturation adjustment): <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.1.0/MGS4NoYellowFilter.asi>
 - Older v3.0.0 (no cutscene de-yellowing): <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
-- Prebuilt file in the repository: [build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi) (identical to the v3.2.0 Release asset, MD5 `27fd835b620102833688b79939ae227f`)
+- Prebuilt file in the repository: [build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi) (identical to the v3.2.1 Release asset, MD5 `21a451d50db76c0179d7af117dc4d434`)
 
 ## Installation
 
@@ -70,22 +71,22 @@ Troubleshooting:
 2. **Letterbox margin cleanup (`ClearView`)**
    The engine composites the 16:9 picture into a centred band of a back buffer sized to the display aspect ratio (for example y=60..1139 on 1920x1200) but never clears the rows outside that band, which show stale content as garbage bars above and below the picture. The plugin detours the engine's own Present call site (`mgs4.exe+0x562fd2`) inline and clears the areas outside the band to black with `ID3D11DeviceContext1::ClearView` right before Present. **The DXGI swap-chain vtable is deliberately left untouched** — hooking it recursed with the Steam overlay's Present hook and overflowed the stack at launch.
 
-3. **Cutscene de-yellowing (FMV, new in v3.1, saturation boost in v3.2)**
+3. **Cutscene de-yellowing (FMV, new in v3.1, source saturation since v3.2)**
    Story cutscenes are pre-rendered 4K Bink2 (`.bk2`) videos whose warm yellow/sepia look is baked directly into the pixels; they never pass through the `col_filter` shader (which is why some cutscenes still looked yellow with v3.0.0). The plugin hooks the engine's Bink frame upload entry (`mgs4.exe+0x2d4a70`) and applies an adaptive white balance to the Y/Cr/Cb planes frame by frame, right before they are uploaded to the GPU:
 
    - only story cutscene videos are processed: file names `d<digits>….bk2` not ending in `_mv.bk2`, i.e. the five files `d3272_pdm`, `d3274_pdm`, `d4030_pdm`, `d5120_24d`, `d5130_pdm` under `MGS4\ww\BK2\BK2\`; commercials (`L*_CM_*`), the short `*_mv` clips, the credits (`logan_Video1`) and the rest stay untouched;
-   - each frame's Y/Cr/Cb means give a grey-world diagonal RGB gain that neutralises the mean colour while preserving luminance (white balance first), followed by the shared saturation boost (`kFmvDesat = 0.10 − kSatBoost = −0.15`, chroma scaled by 1.15 around luma, greys stay grey); applying white balance before the boost keeps the post-grade mean neutral on warm frames;
-   - the warm-cast correction applies to warm frames only: warmth = `128 − meanCb`, fading in linearly between 0 and 4, and the gain ratio (log spread) is capped at Grade C's `ln(1.52/0.81)=0.63` so scenes are never over-corrected; cool/green-tinted frames get no white balance and only receive the shared saturation boost;
+   - each frame's Y/Cr/Cb means give a grey-world diagonal RGB gain that neutralises the mean colour while preserving luminance (white balance first), followed by the shared saturation setting (`kFmvDesat = 0.10 − kSatBoost = 0.0`, which cancels Grade C's original 10% desaturation so saturation matches the pre-filter source picture; greys stay grey); adjusting saturation after white balance keeps the post-grade mean neutral on warm frames;
+   - the warm-cast correction applies to warm frames only: warmth = `128 − meanCb`, fading in linearly between 0 and 4, and the gain ratio (log spread) is capped at Grade C's `ln(1.52/0.81)=0.63` so scenes are never over-corrected; cool/green-tinted frames get no white balance and no saturation change (with `kSatBoost = 0.10` the matrix is the identity, so they pass through unchanged);
    - the kernel is AVX2 (SSE2 fallback) and runs on a small worker pool (4 horizontal stripes in parallel); about 2.2 ms per 4K frame measured on this machine.
 
-4. **Saturation boost (new in v3.2)**
-   Both grade paths share a single constant `kSatBoost = 0.25` (see [src/main.cpp](src/main.cpp)): `col_filter`'s `cb[3]` becomes `0.10 − 0.25 = −0.15`, and the FMV `kFmvDesat` likewise becomes `0.10 − 0.25 = −0.15`. A negative `desat` in the shader scales chroma by 1.15 around luma `0.59r + 0.30g + 0.11b` (the weights sum to 1, so greys are unchanged). Only the realtime filter's CB0 and the story FMV grade matrix are affected; non-story videos, HUD, fades and vignette are untouched. Set `kSatBoost` to `0` to get v3.1 behaviour back; larger values (e.g. `0.40`) are more vivid but already look noticeably oversaturated.
+4. **Saturation restore (new in v3.2, tightened to a natural look in v3.2.1)**
+   The game's original filter applies 10% desaturation (`desat = 0.10`), which leaves the picture looking grey. The plugin cancels it with a single shared constant `kSatBoost` (see [src/main.cpp](src/main.cpp)): `col_filter`'s `cb[3] = 0.10 − kSatBoost` and the FMV `kFmvDesat = 0.10 − kSatBoost`; a negative `desat` in the shader scales chroma around luma `0.59r + 0.30g + 0.11b` (the weights sum to 1, so greys are unchanged). **v3.2.1 uses `kSatBoost = 0.10`, so both paths have `desat = 0.0`: saturation is exactly the pre-filter source's own — nothing is exaggerated and the look is natural** (v3.2.0's `0.25` scaled chroma by 1.15 and looked overly vivid; retired). Only the realtime filter's CB0 and the story FMV grade matrix are affected; non-story videos, HUD, fades and vignette are untouched. For more vivid colours raise `kSatBoost` (`0.15` = ×1.05, `0.25` = ×1.15); below `0.10` is greyer than the source (`0` = v3.1's 10% desaturation).
 
 ## Current grade (Grade C)
 
 | CB0 slot | Meaning | Value |
 |---|---|---|
-| `cb[0..3]` | R/G/B gain, desaturation | `0.81, 0.895, 1.52, -0.15` (`-0.15 = 0.10 − kSatBoost`, negative = +15% saturation) |
+| `cb[0..3]` | R/G/B gain, desaturation | `0.81, 0.895, 1.52, 0.00` (`0.00 = 0.10 − kSatBoost`, saturation = source) |
 | `cb[4..7]` | contrast, brightness | `1.0, 0.0` |
 | `cb[8..11]` | clamp min | `0, 0, 0` |
 | `cb[12..15]` | clamp max | `1, 1, 1` |
@@ -99,18 +100,18 @@ The complete offset table, shader math, grade history and candidates are in [PAR
 | `kFmvStrength` | strength (0 = off, 1 = full estimated gain) | `1.0` |
 | `kFmvWarmLo` / `kFmvWarmHi` | warmth `128 − meanCb` fade-in range | `0.0` / `4.0` |
 | `kFmvMaxLogSpread` | cap on RGB gain log-spread (= ln(1.52/0.81), same as Grade C) | `0.63` |
-| `kFmvDesat` | desaturation weight (negative = saturation boost; since v3.2 = `0.10 − kSatBoost`) | `-0.15` |
+| `kFmvDesat` | desaturation weight (since v3.2 = `0.10 − kSatBoost`; `0` = source saturation, negative = boost) | `0.0` |
 | `kFmvMinMean` | near-black frame guard (mean floor) | `4.0` |
-| `kSatBoost` | saturation boost amount (shared by realtime filter and FMV; 0 = off) | `0.25` |
+| `kSatBoost` | saturation restore amount (shared by realtime filter and FMV; `0.10` = source saturation, `0.25` = +15%, `0` = v3.1's 10% desaturation) | `0.10` |
 
-- Warm frames are white-balanced first and then saturation-boosted, so the RGB mean stays neutral: offline measurements include `d5130_pdm` frame 12303 red/blue 1.93 → 1.03, `d3272_pdm` frame 924 1.21 → 1.00, `d5120_24d` frame 3000 1.65 → 1.00 (green/red also lands around 0.99–1.01); `d4030_pdm` frame 896 is extremely warm with its gain capped by the spread limit, red/blue 2.40 → 1.34.
-- Cool/teal shots (several in `d5130_pdm`) get no white balance and only the shared saturation boost: e.g. frame 902 red/blue 0.618 → 0.578, green/red 1.408 → 1.490 (chroma ×1.15).
-- Known limitation: HUD/subtitle colours baked into the FMV picture (e.g. the orange HUD in `d4030_pdm`) are pixel data and get cooled along with the rest of the frame (become pale/pinkish), and the saturation boost amplifies those pixels too. Non-story videos are not modified at all.
+- Warm frames are white-balanced first (saturation unchanged), so the RGB mean stays neutral: offline measurements include `d5130_pdm` frame 12303 red/blue 1.93 → 1.03, `d3272_pdm` frame 924 1.21 → 1.00, `d5120_24d` frame 3000 1.65 → 1.00 (green/red also lands around 0.99–1.00); `d4030_pdm` frame 896 is extremely warm with its gain capped by the spread limit, red/blue 2.40 → 1.29.
+- Cool/teal shots (several in `d5130_pdm`) get no white balance and no saturation change and pass through unchanged (e.g. frame 902 red/blue 0.618 and green/red 1.408 stay the same).
+- Known limitation: HUD/subtitle colours baked into the FMV picture (e.g. the orange HUD in `d4030_pdm`) are pixel data and get cooled along with the rest of the frame (become pale/pinkish). Non-story videos are not modified at all.
 - Offsets, formulas and offline statistics are in [PARAMETERS.md](PARAMETERS.md) section 4 (Chinese).
 
 ## Changing the grade / building from source
 
-To change the grade, edit `kSatBoost` (saturation boost shared by the realtime filter and cutscene FMV), the first three gain floats in `NeutralizeGrade` (in-game filter) or the `kFmv*` constants (cutscene FMV) in [src/main.cpp](src/main.cpp), rebuild, and restart the game.
+To change the grade, edit `kSatBoost` (saturation restore amount, default `0.10` = source saturation, shared by the realtime filter and cutscene FMV), the first three gain floats in `NeutralizeGrade` (in-game filter) or the `kFmv*` constants (cutscene FMV) in [src/main.cpp](src/main.cpp), rebuild, and restart the game.
 
 Building requires Visual Studio 2022 Build Tools (MSVC x64). Run from a regular cmd prompt:
 
@@ -127,7 +128,7 @@ This produces `build\MGS4NoYellowFilter.asi` (x64 DLL, statically linked CRT, li
 - The pre-filter Act 1 desert scene is itself warm, and the HUD is natively yellow-orange and drawn after the filter; neither is affected by this plugin.
 - The v3.1 cutscene FMV grade was verified offline on real Bink2-decoded 4K/ultrawide frames — 20 sampled frames from each of the five story movies (plus 1 extra frame for `d5130_pdm`, 101 frames in total): SSE2, AVX2 and the threaded path match a float64 reference implementation to within 1 LSB per byte, and the AVX2 4-stripe path takes about 2.2 ms per 4K frame (about 1.1 ms for the 3840×1088 ultrawide frames). **It has not yet been verified in-game either** (game launches for testing were avoided on purpose); the runtime hooks (inline patch of the frame-upload thunk and replacement of the BinkOpen/BinkClose pointer-table slots) rest on static reverse engineering of `mgs4.exe` and `bink2w64.dll` plus read-only memory checks.
 - Note: the yellow look of the cutscenes is the artistic colour grade of the pre-rendered videos themselves (not the runtime filter); this plugin neutralises it as requested. Users who prefer the original sepia look can set `kFmvStrength=0` or lower it.
-- v3.2 saturation boost (`kSatBoost = 0.25`), verified offline: on the realtime path, re-grading the pre-filter input reconstructed from the Grade C captures in `docs/tune_final_compare.png` raises mean HSV saturation from 0.216 → 0.325 (title), 0.267/0.257 → 0.471/0.423 (gameplay), 0.200 → 0.262 (menu), with 0% new channel clipping on the reconstructed input; on the cutscene FMV path, real decoded 4K/ultrawide frames match a float64 reference to ≤ 1 LSB (0 bytes off by more than 1) with unchanged timing (about 2.2 ms per 4K frame, 1.1 ms ultrawide). **Not verified in-game either** (game launches for testing were avoided on purpose).
+- v3.2.1 saturation restore (`kSatBoost = 0.10`, `desat = 0.0` on both paths = source saturation), verified offline: on the realtime path, re-grading the pre-filter input reconstructed from the Grade C captures in `docs/tune_final_compare.png` raises mean HSV saturation to 0.252 (title, from 0.216), 0.346/0.320 (gameplay, from 0.267/0.257) and 0.216 (menu, from 0.200) — between v3.1 and the overly vivid v3.2.0, matching the pre-filter picture's own saturation; on the cutscene FMV path, real decoded 4K/ultrawide frames match a float64 reference to ≤ 1 LSB (0 bytes off by more than 1) in about 2.1 ms per 4K frame (0.65 ms ultrawide), and cool frames pass through byte-identical. **Not verified in-game either** (game launches for testing were avoided on purpose).
 
 ## Credits and references
 
