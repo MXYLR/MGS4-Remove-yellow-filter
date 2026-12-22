@@ -2,7 +2,7 @@
 
 **中文** | [English](README.en.md)
 
-Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 2492670) 的 ASI 插件，用于移除游戏后处理滤镜施加的黄色调色，并清除 16:10 等非 16:9 显示器上下（或左右）黑边区域的残留花屏。
+Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 2492670) 的 ASI 插件，用于移除游戏后处理滤镜施加的黄色调色，清除 16:10 等非 16:9 显示器上下（或左右）黑边区域的残留花屏，并（自 v3.1 起）去除预渲染剧情过场动画（4K BK2 FMV）中直接烘焙在画面像素里的暖黄/棕褐色调。
 
 - 源码：[src/main.cpp](src/main.cpp)
 - 全部参数与偏移：[PARAMETERS.md](PARAMETERS.md)
@@ -12,8 +12,9 @@ Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 
 ## 下载
 
 - **Release 页面（推荐）**：<https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/latest>
-- **直接下载 v3.0.0 插件**：<https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
-- 仓库内预编译文件：[build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi)（与 Release 附件相同，MD5 `1732fb1a3cfe3b727b25cc1b7d19b088`）
+- **直接下载 v3.1.0 插件**：<https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.1.0/MGS4NoYellowFilter.asi>
+- 旧版 v3.0.0（无过场动画去黄）：<https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
+- 仓库内预编译文件：[build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi)（与 v3.1.0 Release 附件相同，MD5 `10c155e4dd5c133ca20966dff37baac8`）
 
 ## 安装
 
@@ -38,11 +39,15 @@ Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 
    ```
    hook installed at mgs4.exe+0x7a2e90
    Present call site hook installed at mgs4.exe+0x562fd2
+   FMV frame thunk hook installed at mgs4.exe+0x2d4a70
+   FMV BinkOpen/BinkClose pointer hooks installed
    letterbox margins cleared: backbuffer 1920x1200
    noise_filter bypassed: active shader forced to col_filter
    ```
 
-   （第三行的分辨率随你的显示设置变化；如果出现 `bytes mismatch` 或 `hook not installed`，说明游戏版本/文件与插件不匹配，需要更新偏移。）
+   进入剧情过场动画时还会出现 `FMV open: d3272_pdm.bk2 (flags 0x0) -> graded` 和 `FMV grade active: d3272_pdm 3840x2160 (mean Y=… Cr=… Cb=…)`；非剧情视频（广告、片尾等）则记录为 `-> untouched`。
+
+   （`letterbox margins cleared` 一行的分辨率随你的显示设置变化；如果出现 `bytes mismatch`、`hook not installed` 或 `FMV frame thunk hook failed` 等字样，说明游戏版本/文件与插件不匹配，需要更新偏移。）
 
 6. **卸载**：删除 `MGS4\scripts\MGS4NoYellowFilter.asi`（以及可选的 `MGS4NoYellowFilter.log`），重新启动游戏即完全恢复原样。
 
@@ -64,6 +69,14 @@ Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 
 2. **黑边清理（ClearView）**
    引擎把 16:9 画面绘制到与显示比例匹配的后缓冲中央条带（例如 1920x1200 上的 y=60..1139），却从不清理条带外的行，导致上下出现陈旧内容花屏。插件在引擎自身的 Present 调用点（`mgs4.exe+0x562fd2`）做内联 detour，在 Present 之前用 `ID3D11DeviceContext1::ClearView` 把条带外区域清成黑色。**故意不修改 DXGI swapchain vtable**——那样会和 Steam 覆盖层的 Present hook 递归，启动即栈溢出。
 
+3. **过场动画去黄（FMV，v3.1 新增）**
+   剧情过场动画是预渲染的 4K Bink2（`.bk2`）视频，画面里的暖黄/棕褐色调直接烘焙在视频像素中，根本不经过 `col_filter` 滤镜（这也是 v3.0.0 下“部分过场动画还是黄”的原因）。插件在引擎的 Bink 帧上传入口（`mgs4.exe+0x2d4a70`）挂 hook，在 Y/Cr/Cb 平面送进 GPU 之前逐帧做自适应白平衡：
+
+   - 只处理剧情过场视频：文件名规则为 `d<数字>….bk2` 且不以 `_mv.bk2` 结尾，即 `MGS4\ww\BK2\BK2\` 下的 `d3272_pdm`、`d3274_pdm`、`d4030_pdm`、`d5120_24d`、`d5130_pdm` 五个；广告（`L*_CM_*`）、`*_mv` 短片、片尾 `logan_Video1` 等保持原样；
+   - 每帧统计 Y/Cr/Cb 均值，按“灰度世界”假设求出让 RGB 均值归一化、且保持亮度不变的对角增益，再叠加与 Grade C 相同的 10% 去饱和；
+   - 只对偏暖的帧生效：暖度 = `128 − meanCb`，在 0..4 之间线性渐入；偏冷/偏绿的帧完全不动；增益比（对数跨度）封顶为 Grade C 的 `ln(1.52/0.81)=0.63`，不会出现过度校色；
+   - 运算本身为 AVX2（无 AVX2 时回退 SSE2）+ 多线程（按 4 条水平条带并行），4K 帧实测约 2.2 ms。
+
 ## 当前调色参数（Grade C）
 
 | CB0 槽位 | 含义 | 值 |
@@ -75,9 +88,24 @@ Metal Gear Solid 4: Guns of the Patriots — Master Collection (PC, Steam appid 
 
 完整偏移表、着色器数学、历史参数与候选方案见 [PARAMETERS.md](PARAMETERS.md)。
 
+## 过场动画调色参数（FMV，v3.1 新增）
+
+| 源码常量 | 含义 | 值 |
+|---|---|---|
+| `kFmvStrength` | 强度（0=不改，1=按估计增益完全校正） | `1.0` |
+| `kFmvWarmLo` / `kFmvWarmHi` | 暖度 `128 − meanCb` 的生效区间（渐入） | `0.0` / `4.0` |
+| `kFmvMaxLogSpread` | RGB 增益对数跨度上限（= ln(1.52/0.81)，与 Grade C 一致） | `0.63` |
+| `kFmvDesat` | 去饱和权重（与 Grade C 一致） | `0.10` |
+| `kFmvMinMean` | 暗帧保护（均值下限） | `4.0` |
+
+- 偏暖帧会被拉到 RGB 均值中性：离线实测蓝/红比例如 `d5130_pdm` 第 12303 帧 1.97→0.96、第 16864 帧 1.62→0.95（绿/红 0.70→1.04）、`d3272_pdm` 第 924 帧 1.21→0.98、`d5120_24d` 第 3000 帧 1.65→0.94。
+- 冷色/青绿色调镜头（`d5130_pdm` 中多处）暖度 ≤ 0，完全不处理；轻微偏暖的帧按渐入比例只处理一部分。
+- 已知局限：FMV 中烘焙进画面的 HUD/字幕/提示色（例如 `d4030_pdm` 的橙色 HUD）属于像素本身，会随整帧一起被拉冷（偏白/偏粉）；非剧情视频不做任何改动。
+- 完整偏移、算法公式与离线统计见 [PARAMETERS.md](PARAMETERS.md) 第 4 节。
+
 ## 改参数 / 自行构建
 
-改参数只需修改 [src/main.cpp](src/main.cpp) 中 `NeutralizeGrade` 的前四个浮点数，重新编译并重启游戏即可。
+改参数只需修改 [src/main.cpp](src/main.cpp) 中 `NeutralizeGrade` 的前四个浮点数（游戏内滤镜）或 `kFmv*` 常量（过场 FMV），重新编译并重启游戏即可。
 
 构建需要 Visual Studio 2022 Build Tools（MSVC x64）。在普通 cmd 中运行：
 
@@ -92,6 +120,8 @@ build.bat
 - 当前参数为 Grade C，是在上一版（Grade B，用户反馈“画面还是很黄”）之后根据着色器数学离线模拟、在已有截图上对比选定；**尚未在游戏内实机验证**（按要求避免启动游戏测试）。
 - 离线模拟下蓝/红比：标题 0.53→1.04，游戏画面 0.37–0.39→0.80–0.83，菜单 0.56→1.12；亮部蓝色通道有约 6–8%（标题/菜单）触顶。
 - 滤镜之前的第一章沙漠场景本身偏暖，HUD 为游戏原生黄橙色且绘制在滤镜之后，均不受本插件影响。
+- v3.1 新增的过场 FMV 去黄：已在真实 Bink2 解码出的 4K/超宽帧上做了离线验证——五个剧情过场各抽样 20 帧（`d5130_pdm` 另加 1 帧，共 101 帧），SSE2/AVX2/多线程输出与 float64 参考实现逐字节对比误差 ≤ 1 LSB；AVX2 四条带并行处理 4K 帧约 2.2 ms（3840×1088 超宽帧约 1.1 ms）。**同样尚未在游戏内实机验证**（按要求避免启动游戏测试），运行时 hook（帧上传 thunk 内联补丁 + BinkOpen/BinkClose 指针表槽位替换）的正确性依据了对 `mgs4.exe` 与 `bink2w64.dll` 的静态逆向与只读内存核对。
+- 另注：过场里的“黄色”是预渲染视频自带的艺术调色（并非游戏运行时滤镜），本插件按用户要求将其中和为中性色；喜欢原版棕褐风格的可用 `kFmvStrength=0` 关闭或降低强度。
 
 ## 致谢与参考来源
 

@@ -124,7 +124,118 @@ out   = c5 * v * (1 - cb0[5].w) + cb0[5].xyz * cb0[5].w
 
 v2 通过临时隐藏 swapchain 拿到 DXGI vtable 并直接打补丁 slot 8（Present）/ slot 22（Present1）。Steam 覆盖层的 `SteamPresentHook` 与我们的 hook 形成递归，启动即栈溢出（“游戏进不去”）。v3 改 hook 引擎自身的 Present 调用点，完全不碰 DXGI vtable，直连与 Steam 覆盖层模式均正常。
 
-## 4. 构建参数
+## 4. 过场 FMV 调色（v3.1 新增）
+
+剧情过场动画是预渲染的 4K Bink2 视频（`.bk2`），暖黄/棕褐色调烘焙在像素中，不经过 `col_filter`。插件在 Bink 帧上传前对 Y/Cr/Cb 平面做逐帧自适应白平衡。
+
+### 4.1 文件清单与白名单
+
+| 文件（`MGS4\ww\BK2\BK2\`） | 大小 | 帧数 | 帧缓冲 Y / UV | 是否处理 |
+|---|---|---|---|---|
+| `d3272_pdm.bk2` | 2.16 GB | 46240 | 3840x2160 / 1920x1080 | 是 |
+| `d3274_pdm.bk2` | 810 MB | 21174 | 3840x2160 / 1920x1080 | 是 |
+| `d4030_pdm.bk2` | 174 MB | 5226 | 3840x2160 / 1920x1080 | 是 |
+| `d5120_24d.bk2` | 287 MB | 11485 | 3840x1088 / 1920x544（画面 3840x1080） | 是 |
+| `d5130_pdm.bk2` | 2.63 GB | 45130 | 3840x2160 / 1920x1080 | 是 |
+| `MGS4\common\BK2\BK2\L1_CM_Mantis … L5_CM_Ocelot.bk2`、`d2010_mv`、`d3010_mv`、`d4010_mv`、`d6017_mv`、`d6070_mv`、`d6080_mv`、`d1060_mv`、`logan_Video1.bk2` | — | — | — | 否（`IsStoryMovie` 规则不匹配） |
+
+`IsStoryMovie(小写文件名)`：长度 6..79、以 `d` + 数字开头、以 `.bk2` 结尾、且不以 `_mv.bk2` 结尾。离线抽样非剧情视频确认无需处理：`L2_CM_Octpus` 为品红色调广告，`d2010_mv` 为中性偏绿，`logan_Video1` 为青色，均无黄色偏色。
+
+### 4.2 Hook 点与偏移
+
+| 名称 | 值 | 说明 |
+|---|---|---|
+| `kBinkOpenSlotRva` | `0x10a5120` | 引擎 `.rdata` 函数指针表槽位，启动时解析为 `bink2w64.dll!BinkOpen`（dll+0x6c00）；dump 中全 `.rdata` 仅此一处 |
+| `kBinkCloseSlotRva` | `0x10a50e8` | 同上，`bink2w64.dll!BinkClose`（dll+0x76a0）；仅此一处 |
+| `kFrameThunkRva` | `0x2d4a70` | 每帧平面上传 thunk（23 字节，运行时解密） |
+| `kUploadFuncRva` | `0x2d67d0` | 上传函数；thunk 的 `jmp` 目标；对三个平面调用 `0x2d7470` 后绑定 D3D 纹理 |
+| `kPlayerGlobalRva` | `0x1c3b700` | 全局变量：Bink 播放器结构体指针（上传时传入 RCX） |
+| `kUploadArgGlobalRva` | `0x1c3b710` | 全局变量：上传参数指针（上传时传入 RDX） |
+| 帧泵 | `0x2d5e30`（由 `0x7f790` 调用） | 每帧调用 `BinkDoFrame` 后，在 `0x7f7c5` 调用 thunk，ECX=槽位字（`movzx r8d,cx`） |
+| `kExpectedFrameThunk`（23 字节） | `48 8b 15 99 6c 96 01 44 0f b7 c1 48 8b 0d 7e 6c 96 01 e9 49 1d 00 00` | `mov rdx,[rip+0x1966c99]`(=0x1c3b710)；`movzx r8d,cx`；`mov rcx,[rip+0x1966c7e]`(=0x1c3b700)；`jmp 0x2d67d0` |
+| thunk 补丁（12 字节） | `48 b8 <imm64 = &HookFrameUpload> ff e0` + 2×`nop` | `HookFrameUpload` 自行读取两个全局、调用 `GradePlayerFrame`，再调用 `upload(player, arg, slotWord & 0xFFFF)` 并返回其结果 |
+| BinkOpen/Close 补丁 | `InterlockedExchangePointer(slot, &HookBinkOpen/HookBinkClose)` | 先保存原函数指针；`HookBinkOpen` 调原函数后按文件名记录句柄→是否处理的表（8 项，重复句柄复用槽位，满时覆盖第 0 项）；`HookBinkClose` 先清表再调原函数 |
+
+播放器结构体（`*[mgs4.exe+0x1c3b700]`）：
+
+| 偏移 | 含义 |
+|---|---|
+| `+0x48` | `HBINK` 句柄（用于在表中查找） |
+| `+0x54` / `+0x58` | Y 平面宽 / 高（YW / YH） |
+| `+0x5c` / `+0x60` | UV 平面宽 / 高（UVW / UVH） |
+| `+0x64` | 当前帧缓冲索引（0..7） |
+| `+0x68` | 帧记录数组，步长 `0x50`：slot0 = Y（ptr +0x00，pitch +0x0c）、slot1 = Cr（+0x10 / +0x1c）、slot2 = Cb（+0x20 / +0x2c）、slot3/4 为空 |
+
+处理前校验：三个指针非空、各维度 1..8192、`pitch ≥ 宽`、`UVW*2 ≤ YW` 且 `UVH*2 ≤ YH`，否则跳过该帧。
+
+### 4.3 平面格式与算法
+
+- Bink 输出为 full-range BT.601 8-bit 4:2:0，色度中性值 128；slot1 = Cr，slot2 = Cb。
+- 转换矩阵 `M = [[1,1.402,0],[1,-0.714136,-0.344136],[1,0,1.772]]`，`c0 = M·[0,-128,-128]`，`rgb = M·[Y,Cr,Cb] + c0`。
+- 每帧从三个平面的均值 `meanY, meanCr, meanCb`（`SumBytes` 用 SSE2 `psadbw` 逐行累加）：
+
+```
+warm   = 128 - meanCb
+gate   = clamp((warm - kFmvWarmLo) / (kFmvWarmHi - kFmvWarmLo), 0, 1);  gate <= 0 时跳过整帧
+[meanR, meanG, meanB] = M·[meanY, meanCr, meanCb] + c0
+g_i    = clamp(meanY / max(mean_i, kFmvMinMean), 0.2, 5.0)          ; i = R,G,B
+l_i    = ln(g_i);  lm = 0.299*l_R + 0.587*l_G + 0.114*l_B
+spread = max(l) - min(l);  scale = min(1, kFmvMaxLogSpread / spread)
+t      = kFmvStrength * gate * scale
+g2_i   = exp(lm + t*(l_i - lm))
+A      = diag(g2) · ((1 - kFmvDesat)·I + kFmvDesat·1·wᵀ),  w = (0.59, 0.30, 0.11)
+T      = M⁻¹·A·M
+o      = M⁻¹·(A·c0 - c0)
+[Y,Cr,Cb]' = T·[Y,Cr,Cb] + o   （0..255 饱和取整）
+```
+
+与 Grade C 同族的“灰度世界”白平衡：保持亮度（`g2` 几何加权均值锚定在 `lm`），只校暖色（gate），跨度封顶为 Grade C 的增益比 `ln(1.52/0.81) ≈ 0.629`，并叠加同样的 10% 去饱和。
+
+| 源码常量 | 默认值 |
+|---|---|
+| `kFmvStrength` | `1.0` |
+| `kFmvWarmLo` | `0.0` |
+| `kFmvWarmHi` | `4.0` |
+| `kFmvMaxLogSpread` | `0.63` |
+| `kFmvDesat` | `0.10` |
+| `kFmvMinMean` | `4.0` |
+
+实现细节（`GradePlanes`）：
+
+- 原地变换需同时读原始 Y 与原始 Cr/Cb：色度新值写入两块 `VirtualAlloc` 暂存平面（`EnsureScratch`，按 `(uw+15)&~15` 行跨度、按 1 MB 向上取整，只增不减），Y 循环直接读原始 Cr/Cb 行；最后把暂存色度按行 `memcpy` 回原平面。色度行的 Y 项取对应 2×2 原 Y 块均值（`pavgb` + 偶奇字节平均）；Y 行的色度用最近邻复制（`punpcklbw` 字节自复制解包），与 `bink_ycbcr` 着色器一致。
+- AVX2 版本每次处理 16 个色度像素 / 16 个亮度像素（`GradeStripeAvx2`）；运行时分发：`CPUID` 检查 AVX2（leaf 7 EBX bit5）+ `OSXSAVE`/`AVX`（leaf 1 ECX bit27/28）+ `_xgetbv(0) & 6 == 6`；否则回退单线程 SSE2（`GradePlanesSse2`）。
+- 多线程：`EnsureGradeThreads` 按逻辑 CPU 数选条带数（≥8 → 4，≥4 → 3，≥2 → 2，否则 1），工作线程自旋等待各自事件；主线程执行条带 0 并等待其余完成。各条带只读写自己的行范围（色度行 `[cyBegin, cyEnd)`，Y 行 `[2·cyBegin, 2·cyEnd)`，末条带延伸到 `yh`），无跨条带依赖。线程池只初始化一次，游戏退出时随进程结束（无 DllMain detach 清理）。
+- 每部影片只在首次实际调色时写一行日志：`"FMV grade active: %s %lux%lu (mean Y=%.1f Cr=%.1f Cb=%.1f)"`；打开/关闭日志：`"FMV open: %s (flags 0x%x) -> graded|untouched"`；安装日志：`"FMV frame thunk hook installed at mgs4.exe+0x2d4a70"`、`"FMV BinkOpen/BinkClose pointer hooks installed"`；失败日志：`"FMV frame thunk bytes mismatch at mgs4.exe+0x2d4a70; hook not installed"`、`"FMV frame thunk hook failed"`、`"FMV BinkOpen/BinkClose pointer hooks not installed: bink2w64 slots not found"`、`"FMV grade: scratch allocation failed; frame left untouched"`。指针槽位轮询最多 18000×100 ms（约 30 分钟）。`g_gradeJob` 为全局单缓冲（只有渲染线程调用 `GradePlayerFrame`）。
+
+### 4.4 性能与精度（离线，本机 32 逻辑 CPU）
+
+| 实现 | `d3272_pdm` 第 924 帧（3840x2160 Y + 1920x1080 UV） | `d5120_24d` 第 3000 帧（3840x1088 / 1920x544） |
+|---|---|---|
+| SSE2 单线程 | 7.94 ms | 5.375 ms |
+| AVX2 单线程 | 6.23 ms | 2.86 ms |
+| AVX2 + 4 条带线程池 | 2.198 ms | 1.142 ms |
+
+精度：用 `grade_verify.py` 从真实 `.bk2` 解码取帧，与 numpy float64 参考实现对比，SSE2/AVX2/多线程输出一致：平均绝对误差 0–0.017 LSB，最大 1 LSB，偏差 >1 的字节数为 0。`SumBytes` 单线程未单独计时（12.4 MB 约 0.3 ms）。
+
+### 4.5 离线抽样统计（真实解码帧）
+
+| 影片/帧 | meanCb → warm（gate） | 校正前 R/B, G/R | 校正后 R/B, G/R |
+|---|---|---|---|
+| `d3272_pdm` f924 | —（gate 1.0） | RGB (50.0, 51.0, 41.4)，1.206, 1.020 | (49.7, 49.4, 50.6)，0.982, 0.995 |
+| `d5120_24d` f3000 | —（gate 1.0） | (42.1, 38.0, 25.5)，1.651, 0.903 | (37.4, 37.8, 39.7)，0.942, 1.010 |
+| `d5130_pdm` f12303 | warm 10.97（1.0） | 1.97 | 0.96 |
+| `d5130_pdm` f14584 | warm 6.46（1.0） | 1.47 | 0.96 |
+| `d5130_pdm` f16864 | warm 8.39（1.0），g=(0.782, 1.113, 1.265) | 1.62, 0.70 | 0.95, 1.04 |
+| `d5130_pdm` f21424 | warm 13.22（1.0） | 1.38 | 0.96 |
+| `d5130_pdm` f22565 | warm 7.22（1.0），g=(0.988, 0.955, 1.372) | 1.39 | 0.96 |
+| `d5130_pdm` f902 / f3182 / f5463 / f10023 / f23705 / f25985 / f30545 / f37386 | warm −5.12 … −0.28（gate 0） | 冷/青绿镜头 | 不变 |
+| `d3274_pdm` 20 帧 | warm 2.89–9.11（gate 0.72–1.00） | — | R/B 0.93–1.05，G/R 0.99–1.02 |
+| `d4030_pdm` 20 帧 | warm 2.59–7.63（gate 0.65–1.00） | f896 原始增益 (0.781, 1.051, 1.949) 被 0.63 跨度封顶 | R/B 0.93–1.18 |
+| `d5120_24d` 20 帧 | 强暖帧 gate 1.0；偏绿/冷帧 gate 0.12–0.53 | 偏绿帧 G/R 1.2–1.38 | R/B 0.93–1.08；G/R 1.10–1.22 |
+
+已知副作用：FMV 中烘焙进画面的 HUD/提示色（`d4030_pdm` 的橙色 HUD）会被一起拉冷（偏白/偏粉）；偏暖但幅度小的帧（warm 1–2）只做部分校正。抽样对比图见 `mgs4_tex_work\nyf_work\tmp\bk2_shots\adapt_*.png`（工作区文件，未入仓库）。
+
+## 5. 构建参数
 
 - `cl /nologo /O2 /MT /W4 /c src\main.cpp /Fo:build\main.obj`
 - `link /nologo /DLL /OUT:build\MGS4NoYellowFilter.asi build\main.obj kernel32.lib d3d11.lib dxgi.lib user32.lib`

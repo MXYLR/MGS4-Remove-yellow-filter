@@ -2,7 +2,7 @@
 
 [中文说明](README.md) | **English**
 
-An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collection* (PC, Steam appid 2492670) that removes the yellow colour grade applied by the game's post-process filter and clears the stale garbage bars left in the letterbox margins on 16:10 (and other non-16:9) displays.
+An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collection* (PC, Steam appid 2492670) that removes the yellow colour grade applied by the game's post-process filter, clears the stale garbage bars left in the letterbox margins on 16:10 (and other non-16:9) displays, and (since v3.1) neutralises the warm/sepia colour cast baked into the pixels of the pre-rendered story cutscene FMVs (4K BK2).
 
 - Source: [src/main.cpp](src/main.cpp)
 - Full parameter and offset reference: [PARAMETERS.md](PARAMETERS.md) (Chinese)
@@ -12,8 +12,9 @@ An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collectio
 ## Download
 
 - **Release page (recommended)**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/latest>
-- **Direct download of the v3.0.0 plugin**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
-- Prebuilt file in the repository: [build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi) (identical to the Release asset, MD5 `1732fb1a3cfe3b727b25cc1b7d19b088`)
+- **Direct download of the v3.1.0 plugin**: <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.1.0/MGS4NoYellowFilter.asi>
+- Older v3.0.0 (no cutscene de-yellowing): <https://github.com/MXYLR/MGS4-Remove-yellow-filter/releases/download/v3.0.0/MGS4NoYellowFilter.asi>
+- Prebuilt file in the repository: [build/MGS4NoYellowFilter.asi](build/MGS4NoYellowFilter.asi) (identical to the v3.1.0 Release asset, MD5 `10c155e4dd5c133ca20966dff37baac8`)
 
 ## Installation
 
@@ -38,11 +39,15 @@ An ASI plugin for *Metal Gear Solid 4: Guns of the Patriots — Master Collectio
    ```
    hook installed at mgs4.exe+0x7a2e90
    Present call site hook installed at mgs4.exe+0x562fd2
+   FMV frame thunk hook installed at mgs4.exe+0x2d4a70
+   FMV BinkOpen/BinkClose pointer hooks installed
    letterbox margins cleared: backbuffer 1920x1200
    noise_filter bypassed: active shader forced to col_filter
    ```
 
-   (The resolution in the third line depends on your display settings. If the log shows `bytes mismatch` or `hook not installed`, the game build does not match the plugin's offsets and the plugin needs an update.)
+   When a story cutscene starts the log also shows `FMV open: d3272_pdm.bk2 (flags 0x0) -> graded` and `FMV grade active: d3272_pdm 3840x2160 (mean Y=… Cr=… Cb=…)`; non-story videos (commercials, credits, etc.) are logged as `-> untouched`.
+
+   (The resolution in the `letterbox margins cleared` line depends on your display settings. If the log shows `bytes mismatch`, `hook not installed` or `FMV frame thunk hook failed`, the game build does not match the plugin's offsets and the plugin needs an update.)
 
 6. **Uninstall.** Delete `MGS4\scripts\MGS4NoYellowFilter.asi` (and optionally `MGS4NoYellowFilter.log`) and restart the game; everything returns to stock.
 
@@ -64,6 +69,14 @@ Troubleshooting:
 2. **Letterbox margin cleanup (`ClearView`)**
    The engine composites the 16:9 picture into a centred band of a back buffer sized to the display aspect ratio (for example y=60..1139 on 1920x1200) but never clears the rows outside that band, which show stale content as garbage bars above and below the picture. The plugin detours the engine's own Present call site (`mgs4.exe+0x562fd2`) inline and clears the areas outside the band to black with `ID3D11DeviceContext1::ClearView` right before Present. **The DXGI swap-chain vtable is deliberately left untouched** — hooking it recursed with the Steam overlay's Present hook and overflowed the stack at launch.
 
+3. **Cutscene de-yellowing (FMV, new in v3.1)**
+   Story cutscenes are pre-rendered 4K Bink2 (`.bk2`) videos whose warm yellow/sepia look is baked directly into the pixels; they never pass through the `col_filter` shader (which is why some cutscenes still looked yellow with v3.0.0). The plugin hooks the engine's Bink frame upload entry (`mgs4.exe+0x2d4a70`) and applies an adaptive white balance to the Y/Cr/Cb planes frame by frame, right before they are uploaded to the GPU:
+
+   - only story cutscene videos are processed: file names `d<digits>….bk2` not ending in `_mv.bk2`, i.e. the five files `d3272_pdm`, `d3274_pdm`, `d4030_pdm`, `d5120_24d`, `d5130_pdm` under `MGS4\ww\BK2\BK2\`; commercials (`L*_CM_*`), the short `*_mv` clips, the credits (`logan_Video1`) and the rest stay untouched;
+   - each frame's Y/Cr/Cb means give a grey-world diagonal RGB gain that neutralises the mean colour while preserving luminance, followed by the same 10% desaturation as Grade C;
+   - only warm frames are affected: warmth = `128 − meanCb`, fading in linearly between 0 and 4; cool/green-tinted frames are left completely alone, and the gain ratio (log spread) is capped at Grade C's `ln(1.52/0.81)=0.63` so scenes are never over-corrected;
+   - the kernel is AVX2 (SSE2 fallback) and runs on a small worker pool (4 horizontal stripes in parallel); about 2.2 ms per 4K frame measured on this machine.
+
 ## Current grade (Grade C)
 
 | CB0 slot | Meaning | Value |
@@ -75,9 +88,24 @@ Troubleshooting:
 
 The complete offset table, shader math, grade history and candidates are in [PARAMETERS.md](PARAMETERS.md) (Chinese).
 
+## Cutscene grade parameters (FMV, new in v3.1)
+
+| Source constant | Meaning | Value |
+|---|---|---|
+| `kFmvStrength` | strength (0 = off, 1 = full estimated gain) | `1.0` |
+| `kFmvWarmLo` / `kFmvWarmHi` | warmth `128 − meanCb` fade-in range | `0.0` / `4.0` |
+| `kFmvMaxLogSpread` | cap on RGB gain log-spread (= ln(1.52/0.81), same as Grade C) | `0.63` |
+| `kFmvDesat` | desaturation weight (same as Grade C) | `0.10` |
+| `kFmvMinMean` | near-black frame guard (mean floor) | `4.0` |
+
+- Warm frames are pulled to a neutral RGB mean: offline measurements include `d5130_pdm` frame 12303 blue/red 1.97 → 0.96, frame 16864 1.62 → 0.95 (green/red 0.70 → 1.04), `d3272_pdm` frame 924 1.21 → 0.98, `d5120_24d` frame 3000 1.65 → 0.94.
+- Cool/teal shots (several in `d5130_pdm`) have warmth ≤ 0 and are left completely untouched; mildly warm frames are only partially corrected according to the fade-in.
+- Known limitation: HUD/subtitle colours baked into the FMV picture (e.g. the orange HUD in `d4030_pdm`) are pixel data and get cooled along with the rest of the frame (become pale/pinkish). Non-story videos are not modified at all.
+- Offsets, formulas and offline statistics are in [PARAMETERS.md](PARAMETERS.md) section 4 (Chinese).
+
 ## Changing the grade / building from source
 
-To change the grade, edit the first four floats in `NeutralizeGrade` in [src/main.cpp](src/main.cpp), rebuild, and restart the game.
+To change the grade, edit the first four floats in `NeutralizeGrade` (in-game filter) or the `kFmv*` constants (cutscene FMV) in [src/main.cpp](src/main.cpp), rebuild, and restart the game.
 
 Building requires Visual Studio 2022 Build Tools (MSVC x64). Run from a regular cmd prompt:
 
@@ -92,6 +120,8 @@ This produces `build\MGS4NoYellowFilter.asi` (x64 DLL, statically linked CRT, li
 - The current parameters are Grade C, chosen offline from an exact model of the shader math and preview comparisons on existing captures, after the previous Grade B drew feedback that "the picture is still very yellow". **Grade C has not yet been verified in-game** (game launches for testing were avoided on purpose).
 - Simulated blue/red ratio: title 0.53 → 1.04, gameplay 0.37–0.39 → 0.80–0.83, menu 0.56 → 1.12. In bright areas the blue channel clips for roughly 6–8% of pixels on the title/menu (slightly cool highlights).
 - The pre-filter Act 1 desert scene is itself warm, and the HUD is natively yellow-orange and drawn after the filter; neither is affected by this plugin.
+- The v3.1 cutscene FMV grade was verified offline on real Bink2-decoded 4K/ultrawide frames — 20 sampled frames from each of the five story movies (plus 1 extra frame for `d5130_pdm`, 101 frames in total): SSE2, AVX2 and the threaded path match a float64 reference implementation to within 1 LSB per byte, and the AVX2 4-stripe path takes about 2.2 ms per 4K frame (about 1.1 ms for the 3840×1088 ultrawide frames). **It has not yet been verified in-game either** (game launches for testing were avoided on purpose); the runtime hooks (inline patch of the frame-upload thunk and replacement of the BinkOpen/BinkClose pointer-table slots) rest on static reverse engineering of `mgs4.exe` and `bink2w64.dll` plus read-only memory checks.
+- Note: the yellow look of the cutscenes is the artistic colour grade of the pre-rendered videos themselves (not the runtime filter); this plugin neutralises it as requested. Users who prefer the original sepia look can set `kFmvStrength=0` or lower it.
 
 ## Credits and references
 
